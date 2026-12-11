@@ -16,14 +16,36 @@
 //! initialized and refuses to reset meaningful state.
 //!
 //! ```text
-//! #[account(init, payer = authority, space = 8 + Vault::INIT_SPACE,
-//!           seeds = [b"vault", authority.key().as_ref()], bump)]
-//! pub vault: Account<'info, Vault>,
+//! #[derive(Accounts)]
+//! pub struct Initialize<'info> {
+//!     #[account(init, payer = authority, space = 8 + Vault::INIT_SPACE,
+//!               seeds = [b"vault", authority.key().as_ref()], bump)]
+//!     pub vault: Account<'info, Vault>,
+//!     #[account(mut)]
+//!     pub authority: Signer<'info>,
+//!     pub system_program: Program<'info, System>,
+//! }
+//!
+//! // In the handler, persist the canonical bump Anchor derived, so later
+//! // instructions can pin it with `bump = vault.bump` (pattern 3):
+//! ctx.accounts.vault.bump = ctx.bumps.vault;
 //! ```
 //!
-//! The secure function below performs the equivalent guard by hand: an
+//! The secure function below performs the core guard by hand: an
 //! explicit initialized flag, checked before any field is written, with
 //! state left untouched on rejection.
+//!
+//! **Caveat — identity binding:** that guard is only part of what Anchor
+//! `init` + `seeds` gives you. [`initialize_secure`] does not check that
+//! the account *is* the expected vault PDA for this authority
+//! (`account.key`), that it is owned by (or being assigned to) your
+//! program, that the authority signed, or anything about rent/space —
+//! it will happily initialize any fresh, zeroed account it is handed,
+//! for any authority named. Preventing *re*-initialization is the check
+//! this pattern isolates; a production `initialize` must additionally
+//! bind the account's address to the authority (the `seeds` above),
+//! require the authority's signature, and create/fund the account
+//! properly. Do not read "secure" here as "complete initializer".
 
 use crate::{AccountView, Result, SecurityError};
 use solana_pubkey::Pubkey;
@@ -60,8 +82,25 @@ pub fn read_state(account: &AccountView) -> Option<VaultState> {
 }
 
 /// Credit the vault (test setup / deposit path; not the pattern itself).
+///
+/// Crediting an account that was never initialized is
+/// [`SecurityError::NotInitialized`] — the data is not the wrong length
+/// for the layout, there is simply no state yet. A wrong length with
+/// non-zero bytes is genuinely malformed data
+/// ([`SecurityError::InvalidDataLength`]).
 pub fn credit(account: &mut AccountView, amount: u64) -> Result<()> {
-    let state = read_state(account).ok_or(SecurityError::InvalidDataLength)?;
+    let state = match read_state(account) {
+        Some(state) => state,
+        None if account.data.iter().all(|&byte| byte == 0) => {
+            // Empty or zeroed account: never initialized.
+            return Err(SecurityError::NotInitialized);
+        }
+        None if account.data.len() == VAULT_STATE_LEN => {
+            // Right size but the initialized flag is not set.
+            return Err(SecurityError::NotInitialized);
+        }
+        None => return Err(SecurityError::InvalidDataLength),
+    };
     let new_balance = state
         .balance
         .checked_add(amount)
@@ -80,15 +119,19 @@ pub fn initialize_vulnerable(account: &mut AccountView, authority: &Pubkey) -> R
     Ok(())
 }
 
-/// SECURE: refuse to initialize an account that already holds state, and
-/// leave its bytes untouched when refusing. Mirrors Anchor `init`.
+/// SECURE (for this pattern): refuse to initialize an account that
+/// already holds state, and leave its bytes untouched when refusing.
+///
+/// Caveat: unlike Anchor `init` with `seeds`, this does **not** bind the
+/// account's identity — it never checks `account.key` against the
+/// expected PDA for `authority`, the account owner, or that the
+/// authority signed. It isolates the re-initialization guard; see the
+/// module docs for what a production initializer must add.
 pub fn initialize_secure(account: &mut AccountView, authority: &Pubkey) -> Result<()> {
-    let already_initialized = account.data.len() == VAULT_STATE_LEN && account.data[0] == 1;
-    if already_initialized {
-        return Err(SecurityError::AlreadyInitialized);
-    }
-    if !account.data.is_empty() && account.data.iter().any(|&byte| byte != 0) {
-        // Non-zero bytes we do not recognise: never overwrite unknown state.
+    // Any non-zero byte means state we must not overwrite — whether it
+    // is a vault this program initialized (flag byte 1) or bytes we do
+    // not recognise. Only an empty or fully zeroed account is fresh.
+    if account.data.iter().any(|&byte| byte != 0) {
         return Err(SecurityError::AlreadyInitialized);
     }
     write_state(account, authority);
@@ -150,6 +193,37 @@ mod tests {
         assert_eq!(
             initialize_secure(&mut account, &owner),
             Err(SecurityError::AlreadyInitialized)
+        );
+    }
+
+    #[test]
+    fn credit_before_initialization_is_not_initialized_not_bad_length() {
+        let (program_id, _owner, _attacker) = setup();
+
+        // Fresh, empty account.
+        let mut fresh = fresh_account(program_id);
+        assert_eq!(
+            credit(&mut fresh, 100),
+            Err(SecurityError::NotInitialized)
+        );
+
+        // Allocated and zeroed, but never initialized.
+        let mut zeroed = fresh_account(program_id).with_data(vec![0u8; VAULT_STATE_LEN]);
+        assert_eq!(
+            credit(&mut zeroed, 100),
+            Err(SecurityError::NotInitialized)
+        );
+    }
+
+    #[test]
+    fn credit_with_malformed_data_is_invalid_data_length() {
+        let (program_id, _owner, _attacker) = setup();
+        // Non-zero bytes of the wrong length: malformed, not merely
+        // uninitialized.
+        let mut malformed = fresh_account(program_id).with_data(vec![0xAB; 10]);
+        assert_eq!(
+            credit(&mut malformed, 100),
+            Err(SecurityError::InvalidDataLength)
         );
     }
 

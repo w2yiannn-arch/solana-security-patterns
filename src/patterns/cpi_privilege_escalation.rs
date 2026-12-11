@@ -19,7 +19,11 @@
 //! or a "vault owner" from instruction data.
 //!
 //! ```text
-//! let seeds = &[b"vault".as_ref(), authority.key().as_ref(), &[vault.bump]];
+//! // Bind the key first: `authority.key()` returns a temporary `Pubkey`,
+//! // so borrowing `authority.key().as_ref()` into `seeds` does not compile
+//! // (E0716, temporary dropped while borrowed).
+//! let authority_key = authority.key();
+//! let seeds = &[b"vault".as_ref(), authority_key.as_ref(), &[vault.bump]];
 //! let signer_seeds = &[&seeds[..]];
 //! let ctx = CpiContext::new_with_signer(
 //!     token_program.to_account_info(),

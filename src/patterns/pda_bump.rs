@@ -67,8 +67,21 @@ pub fn validate_vault_pda_vulnerable(
 }
 
 /// SECURE: derive the canonical PDA ourselves and require both the
-/// account and the bump to match it exactly. Equivalent to Anchor's
-/// `seeds = [...], bump = vault.bump` with the bump stored at init.
+/// account and the bump to match it exactly.
+///
+/// Honest comparison with Anchor's `seeds = [...], bump = vault.bump`:
+/// the outcome is the same *provided the stored bump really is the
+/// canonical one* (as it is when init stored `ctx.bumps.vault`), but
+/// the mechanisms differ. Anchor's constraint derives the address once
+/// with the stored bump (`create_program_address`) — cheap, but it
+/// trusts the stored value: had a non-canonical bump somehow been
+/// stored at init, the constraint would happily validate the twin.
+/// This function instead re-runs `find_program_address` on every call,
+/// which proves canonicality from scratch and trusts nothing stored —
+/// stronger, but it pays the bump search (repeated hashing/off-curve
+/// checks, i.e. more compute units) every time. Production Anchor
+/// programs normally take the cheaper stored-bump route and rely on
+/// init having stored the canonical bump into an owner-checked account.
 pub fn validate_vault_pda_secure(
     program_id: &Pubkey,
     authority: &Pubkey,

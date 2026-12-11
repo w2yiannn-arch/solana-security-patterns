@@ -16,6 +16,9 @@ categories = ["cryptography"]
 solana-pubkey = { version = "3.0", features = ["curve25519"] }
 
 [profile.release]
-# Deliberately left at the Rust default. The integer-overflow pattern shows
-# why production programs must not rely on build-profile overflow checks:
-# use checked_* arithmetic explicitly (see src/patterns/integer_overflow.rs).
+# Deliberately left at the Rust default (overflow checks off in release).
+# Note the default Anchor template sets overflow-checks = true here, which
+# turns overflow into a panic/abort rather than a wrap; without the flag,
+# unchecked arithmetic wraps. Either way it is not a typed, recoverable
+# error — production programs should use checked_* arithmetic explicitly
+# (see src/patterns/integer_overflow.rs).

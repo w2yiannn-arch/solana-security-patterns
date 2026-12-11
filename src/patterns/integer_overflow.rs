@@ -7,20 +7,28 @@
 //! balance. Fee math (`amount * fee_bps / 10_000`) overflows the
 //! multiplication long before the division brings it back down.
 //!
-//! **Why it happens:** Rust only panics on overflow in debug builds (or
-//! with `overflow-checks = true`). Release builds — including deployed
-//! Solana programs built without overflow checks — wrap silently. Code
-//! that "worked in tests" can therefore wrap on-chain.
+//! **Why it happens:** what unchecked arithmetic does on overflow depends
+//! on the build profile. With `overflow-checks = true` it panics — on
+//! Solana the program aborts and the transaction fails. The default
+//! Anchor project template sets exactly that
+//! (`[profile.release] overflow-checks = true`), so a stock Anchor
+//! program panics rather than wraps. Wrapping is what you get when the
+//! flag is absent or removed: plain release builds, non-Anchor programs
+//! built without it, or a profile override that turns it off. Neither
+//! outcome is acceptable for balance math — a silent wrap corrupts
+//! accounting, and a panic is an untyped, transaction-killing failure
+//! (an attacker who can trigger it can grief the instruction).
 //!
 //! **Fix:** `checked_add` / `checked_sub` / `checked_mul` everywhere a
-//! value is attacker-influenced, returning an error instead of wrapping;
-//! widen to `u128` for intermediate products, then convert back with a
-//! checked conversion. Anchor does not do this for you — it is plain
-//! Rust discipline in the handler.
+//! value is attacker-influenced. Unlike both wrapping and panicking,
+//! they return a typed, recoverable error the handler can propagate,
+//! identically in every build profile. Widen to `u128` for intermediate
+//! products, then convert back with a checked conversion. Anchor does
+//! not do this for you — it is plain Rust discipline in the handler.
 //!
 //! The vulnerable functions use explicit `wrapping_*` so the wrap is
-//! deterministic in every build profile; that is exactly the behaviour
-//! unchecked `+`/`-`/`*` exhibits in a release build.
+//! deterministic in every build profile; that is the behaviour unchecked
+//! `+`/`-`/`*` exhibits in a build *without* overflow checks.
 
 use crate::{Result, SecurityError};
 
@@ -32,7 +40,8 @@ pub struct TokenVault {
 
 /// VULNERABLE deposit: wraps past `u64::MAX`.
 pub fn deposit_vulnerable(vault: &mut TokenVault, amount: u64) {
-    // BUG: unchecked addition. In release this is what `+=` does.
+    // BUG: unchecked addition. Without overflow checks this is what
+    // `+=` does; with them (Anchor template) it would panic instead.
     vault.balance = vault.balance.wrapping_add(amount);
 }
 
@@ -68,10 +77,12 @@ pub fn fee_vulnerable(amount: u64, fee_bps: u64) -> u64 {
 
 /// SECURE fee: widen the intermediate product to `u128`, then convert
 /// back with a checked conversion. `fee_bps` is also range-checked —
-/// a fee above 100% (10_000 bps) is a configuration error, not a fee.
+/// a fee above 100% (10_000 bps) is a configuration error, reported as
+/// [`SecurityError::InvalidFeeBps`], not as an arithmetic overflow:
+/// nothing overflowed, the input is simply out of range.
 pub fn fee_secure(amount: u64, fee_bps: u64) -> Result<u64> {
     if fee_bps > 10_000 {
-        return Err(SecurityError::ArithmeticOverflow);
+        return Err(SecurityError::InvalidFeeBps);
     }
     let fee = (amount as u128)
         .checked_mul(fee_bps as u128)
@@ -136,10 +147,18 @@ mod tests {
 
     #[test]
     fn secure_fee_rejects_bps_above_one_hundred_percent() {
+        // Out-of-range configuration, not an overflow: the error variant
+        // must say so, so callers/triage do not chase phantom arithmetic.
         assert_eq!(
+            fee_secure(1_000, 10_001),
+            Err(SecurityError::InvalidFeeBps)
+        );
+        assert_ne!(
             fee_secure(1_000, 10_001),
             Err(SecurityError::ArithmeticOverflow)
         );
+        // The boundary itself is a legitimate 100% fee.
+        assert_eq!(fee_secure(1_000, 10_000), Ok(1_000));
     }
 
     #[test]

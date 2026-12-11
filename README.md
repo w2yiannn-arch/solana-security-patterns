@@ -35,10 +35,10 @@ This repository makes that mapping concrete. Every pattern module contains:
 | # | Pattern | Risk | Anchor fix | File |
 |---|---------|------|------------|------|
 | 1 | Missing signer check | Anyone passes the authority's public key and acts as them; no signature required | `Signer<'info>` + `has_one = authority` | [`src/patterns/missing_signer.rs`](src/patterns/missing_signer.rs) |
-| 2 | Missing owner check | Attacker-owned account with forged bytes is trusted as your config/state | `Account<'info, T>` (owner + discriminator checked) | [`src/patterns/missing_owner.rs`](src/patterns/missing_owner.rs) |
+| 2 | Missing owner check | Attacker-owned account with forged bytes is trusted as your config/state | `Account<'info, T>` (owner + discriminator checked) + `has_one = admin` | [`src/patterns/missing_owner.rs`](src/patterns/missing_owner.rs) |
 | 3 | PDA bump canonicalization | A non-canonical bump yields a second valid "vault" PDA for the same seeds; state splits across twins | `seeds = [...]`, `bump = vault.bump` (canonical bump stored at init) | [`src/patterns/pda_bump.rs`](src/patterns/pda_bump.rs) |
 | 4 | Account reinitialization | Calling `initialize` again overwrites authority/balance of a funded account | `init` (not `init_if_needed` without an explicit guard) | [`src/patterns/reinitialization.rs`](src/patterns/reinitialization.rs) |
-| 5 | Integer overflow | Unchecked `+`/`-`/`*` wraps in release builds: balances reset, underflow mints value, fees vanish | `checked_add` / `checked_sub` / `checked_mul`, `u128` intermediates | [`src/patterns/integer_overflow.rs`](src/patterns/integer_overflow.rs) |
+| 5 | Integer overflow | Unchecked `+`/`-`/`*` wraps when built without overflow checks (balances reset, underflow mints value, fees vanish); with the Anchor template's `overflow-checks = true` it panics/aborts instead — neither is a typed error | `checked_add` / `checked_sub` / `checked_mul` (typed, recoverable error), `u128` intermediates | [`src/patterns/integer_overflow.rs`](src/patterns/integer_overflow.rs) |
 | 6 | CPI privilege escalation | Caller-controlled signer seeds make your program sign for the victim's PDA (confused deputy) | Seeds built in-handler from the authenticated signer + stored bump; `CpiContext::new_with_signer` | [`src/patterns/cpi_privilege_escalation.rs`](src/patterns/cpi_privilege_escalation.rs) |
 | 7 | Arbitrary CPI | The "token program" account is the attacker's program, receiving your accounts and PDA signer privilege | `Program<'info, Token>` / `Program<'info, System>` (program ID pinned) | [`src/patterns/arbitrary_cpi.rs`](src/patterns/arbitrary_cpi.rs) |
 
@@ -53,7 +53,7 @@ directly (see *Design* below), and PDA derivation uses the real
 cargo test
 ```
 
-Expected result: **35 tests passed, 0 failed**. Every pattern contributes
+Expected result: **39 tests passed, 0 failed**. Every pattern contributes
 tests in both directions — for example, the PDA module derives a real
 non-canonical twin vault with `create_program_address`, shows the vulnerable
 validator accepting it, and shows the secure validator rejecting it with
@@ -75,8 +75,11 @@ account metadata, so that metadata is modelled explicitly:
   ed25519 off-curve check), and the arbitrary-CPI pattern pins the real SPL
   Token program ID.
 - The Anchor snippets in the module documentation are illustrative text
-  showing the production constraint for each check; they are not compiled.
-  Everything else in the crate compiles and is covered by the tests.
+  showing the production constraint for each check; they are not compiled,
+  so read them as sketches, not drop-in code. The crate's own code
+  compiles, and its pattern logic — plus the `SecurityError` display and
+  `AccountView` builder plumbing — is exercised by the tests. That is not
+  a claim that every line or branch is covered.
 
 Modelling the checks this way keeps the whole suite runnable with a single
 `cargo test` on any machine, and forces each check to be written out in full
@@ -87,6 +90,7 @@ generate for you, and exactly the lines you must not forget without them.
 
 ```text
 solana-security-patterns/
+├── .gitignore
 ├── Cargo.toml
 ├── Cargo.lock
 ├── README.md

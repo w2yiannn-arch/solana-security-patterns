@@ -13,15 +13,32 @@
 //! both the owner (must be your program) and the 8-byte discriminator
 //! (must be `Config`'s) before your handler runs. The secure function
 //! below performs those same two checks by hand, in the same order.
+//! Note the `has_one = admin` as well: `Signer<'info>` alone only proves
+//! *someone* signed — without binding the signer to `config.admin`, any
+//! signer could update the fee (that is pattern 1 again).
 //!
 //! ```text
 //! #[derive(Accounts)]
 //! pub struct UpdateFee<'info> {
-//!     #[account(mut)] // owner + discriminator checked by Anchor
+//!     // owner + discriminator checked by Anchor; has_one binds the signer
+//!     // to the admin recorded in the config
+//!     #[account(mut, has_one = admin)]
 //!     pub config: Account<'info, Config>,
 //!     pub admin: Signer<'info>,
 //! }
 //! ```
+//!
+//! **Caveat — identity binding:** owner + discriminator prove the account
+//! is *a* genuine `Config` written by your program, not that it is *the*
+//! config this instruction should act on. [`load_config_secure`] does not
+//! check `account.key`, so a different program-owned `Config` account
+//! (e.g. one the attacker legitimately created for their own instance,
+//! naming themselves admin) would pass it. A production program must
+//! additionally bind the account's identity — typically
+//! `seeds = [b"config"], bump = config.bump` for a singleton config PDA,
+//! or an explicit address/`has_one` constraint tying it to the expected
+//! instance. The function below isolates the owner/discriminator check
+//! this pattern is about; it is not a complete config loader.
 
 use crate::{AccountView, Result, SecurityError};
 use solana_pubkey::Pubkey;
@@ -72,8 +89,14 @@ pub fn load_config_vulnerable(account: &AccountView) -> Result<Config> {
     Config::deserialize(&account.data)
 }
 
-/// SECURE: owner first, then discriminator, then deserialize — the same
-/// checks `Account<'info, Config>` performs.
+/// SECURE (for this pattern): owner first, then discriminator, then
+/// deserialize — the same two checks `Account<'info, Config>` performs.
+///
+/// Caveat: this does **not** bind the account's identity. Any
+/// program-owned `Config` account passes, including a different instance
+/// than the one the instruction should act on. Production code must also
+/// pin the expected address (e.g. `seeds`/`bump` for a config PDA); see
+/// the module docs.
 pub fn load_config_secure(account: &AccountView, program_id: &Pubkey) -> Result<Config> {
     if &account.owner != program_id {
         return Err(SecurityError::InvalidOwner);
