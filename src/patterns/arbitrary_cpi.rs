@@ -24,8 +24,11 @@
 //!
 //! **Anchor fix:** type program accounts as `Program<'info, Token>` /
 //! `Program<'info, System>` — Anchor pins the account key to the known
-//! program ID. With raw `invoke`, compare the key yourself before
-//! building the instruction, as the secure function does.
+//! program ID *and* requires `executable == true`. With raw `invoke`,
+//! compare the key yourself before building the instruction, as the
+//! secure function does; note that function models only the ID-pinning
+//! half of Anchor's check — [`AccountView`] has no
+//! `executable` field, so production code must check that flag too.
 //!
 //! ```text
 //! #[derive(Accounts)]
@@ -65,7 +68,10 @@ pub fn prepare_token_cpi_vulnerable(supplied_program: &AccountView) -> Result<Cp
 }
 
 /// SECURE: the supplied account must be exactly the expected program.
-/// Equivalent to Anchor's `Program<'info, Token>` check.
+/// This is the ID-pinning half of Anchor's `Program<'info, Token>`
+/// check — Anchor additionally requires `executable == true`, which
+/// [`AccountView`] does not model, so production code must verify that
+/// flag separately.
 pub fn prepare_token_cpi_secure(supplied_program: &AccountView) -> Result<CpiTarget> {
     if supplied_program.key != spl_token_program_id() {
         return Err(SecurityError::InvalidProgramId);
