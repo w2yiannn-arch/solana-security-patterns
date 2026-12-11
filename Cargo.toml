@@ -1,0 +1,21 @@
+[package]
+name = "solana-security-patterns"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Executable educational examples of seven common Solana/Anchor vulnerability patterns, each paired with a secure implementation and tests."
+authors = ["Andriansyah"]
+keywords = ["solana", "anchor", "security", "rust", "pda"]
+categories = ["cryptography"]
+
+[dependencies]
+# Real Solana address/PDA derivation (find_program_address /
+# create_program_address) so the PDA and CPI patterns are tested against
+# genuine off-curve derivation, not a mock. The `curve25519` feature enables
+# the host-side off-curve check used by those functions.
+solana-pubkey = { version = "3.0", features = ["curve25519"] }
+
+[profile.release]
+# Deliberately left at the Rust default. The integer-overflow pattern shows
+# why production programs must not rely on build-profile overflow checks:
+# use checked_* arithmetic explicitly (see src/patterns/integer_overflow.rs).
