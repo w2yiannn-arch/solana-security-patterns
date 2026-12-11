@@ -45,7 +45,7 @@ This repository makes that mapping concrete. Every pattern module contains:
 ## Running the tests
 
 Requirements: a stable Rust toolchain with Cargo. No validator, Anchor CLI,
-or network access to a cluster is needed — the validation logic is modelled
+or network access to a cluster is needed — the validation logic is modeled
 directly (see *Design* below), and PDA derivation uses the real
 `solana-pubkey` crate.
 
@@ -53,7 +53,7 @@ directly (see *Design* below), and PDA derivation uses the real
 cargo test
 ```
 
-Expected result: **39 tests passed, 0 failed**. Every pattern contributes
+Expected result: **44 tests passed, 0 failed**. Every pattern contributes
 tests in both directions — for example, the PDA module derives a real
 non-canonical twin vault with `create_program_address`, shows the vulnerable
 validator accepting it, and shows the secure validator rejecting it with
@@ -64,7 +64,7 @@ validator accepting it, and shows the secure validator rejecting it with
 
 This is an educational, host-testable Rust crate — not a deployed Solana
 program. The decision of whether an instruction is safe is plain Rust over
-account metadata, so that metadata is modelled explicitly:
+account metadata, so that metadata is modeled explicitly:
 
 - `AccountView` mirrors the `AccountInfo` fields validation actually
   inspects (`key`, `owner`, `is_signer`, `is_writable`, `lamports`, `data`).
@@ -81,7 +81,7 @@ account metadata, so that metadata is modelled explicitly:
   `AccountView` builder plumbing — is exercised by the tests. That is not
   a claim that every line or branch is covered.
 
-Modelling the checks this way keeps the whole suite runnable with a single
+Modeling the checks this way keeps the whole suite runnable with a single
 `cargo test` on any machine, and forces each check to be written out in full
 — which is the point: these are exactly the lines Anchor's constraints
 generate for you, and exactly the lines you must not forget without them.

@@ -89,13 +89,37 @@ pub fn validate_vault_pda_secure(
     supplied_bump: u8,
 ) -> Result<Pubkey> {
     let (canonical, canonical_bump) = canonical_vault_pda(program_id, authority);
-    if supplied_bump != canonical_bump {
-        return Err(SecurityError::NonCanonicalBump);
-    }
+    require_canonical_bump(program_id, authority, supplied_bump, canonical_bump)?;
     if supplied_account != &canonical {
         return Err(SecurityError::InvalidPda);
     }
     Ok(canonical)
+}
+
+/// Check a supplied/stored bump against the canonical bump, keeping the
+/// error honest about *why* a mismatch is wrong:
+///
+/// * a bump that derives a valid (off-curve) but different address is
+///   [`SecurityError::NonCanonicalBump`] — the twin-vault case;
+/// * a bump whose derived address lands on the ed25519 curve derives no
+///   PDA at all (`create_program_address` fails), so it is
+///   [`SecurityError::InvalidPda`], not a non-canonical bump.
+pub(crate) fn require_canonical_bump(
+    program_id: &Pubkey,
+    authority: &Pubkey,
+    supplied_bump: u8,
+    canonical_bump: u8,
+) -> Result<()> {
+    if supplied_bump == canonical_bump {
+        return Ok(());
+    }
+    match Pubkey::create_program_address(
+        &[VAULT_SEED, authority.as_ref(), &[supplied_bump]],
+        program_id,
+    ) {
+        Ok(_twin) => Err(SecurityError::NonCanonicalBump),
+        Err(_) => Err(SecurityError::InvalidPda),
+    }
 }
 
 #[cfg(test)]
@@ -168,16 +192,42 @@ mod tests {
     }
 
     #[test]
+    fn secure_rejects_on_curve_bump_as_invalid_pda_not_non_canonical() {
+        let (program_id, authority) = setup();
+        let (canonical, canonical_bump) = canonical_vault_pda(&program_id, &authority);
+        // A bump whose derived address is on-curve derives no PDA at all,
+        // so it must not be reported as a (valid but) non-canonical bump.
+        let on_curve_bump = (0..=u8::MAX)
+            .find(|&bump| {
+                bump != canonical_bump
+                    && Pubkey::create_program_address(
+                        &[VAULT_SEED, authority.as_ref(), &[bump]],
+                        &program_id,
+                    )
+                    .is_err()
+            })
+            .expect("an on-curve bump exists for these seeds");
+
+        assert_eq!(
+            validate_vault_pda_secure(&program_id, &authority, &canonical, on_curve_bump),
+            Err(SecurityError::InvalidPda)
+        );
+    }
+
+    #[test]
     fn secure_rejects_another_authoritys_vault() {
         let (program_id, authority) = setup();
+        let (_canonical, canonical_bump) = canonical_vault_pda(&program_id, &authority);
         let other_authority = Pubkey::new_from_array([2u8; 32]);
-        let (other_vault, other_bump) = canonical_vault_pda(&program_id, &other_authority);
+        let (other_vault, _other_bump) = canonical_vault_pda(&program_id, &other_authority);
 
-        // The other vault is canonical — for someone else. Seeds bind the
-        // PDA to this authority, so it must not validate here.
-        assert!(
-            validate_vault_pda_secure(&program_id, &authority, &other_vault, other_bump)
-                .is_err()
+        // Pass *this* authority's canonical bump, so the bump check
+        // passes and the rejection can only come from the seed binding:
+        // the other vault is canonical — for someone else — and must not
+        // validate as this authority's vault.
+        assert_eq!(
+            validate_vault_pda_secure(&program_id, &authority, &other_vault, canonical_bump),
+            Err(SecurityError::InvalidPda)
         );
     }
 

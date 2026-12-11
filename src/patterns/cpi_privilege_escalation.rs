@@ -36,7 +36,7 @@
 //! This module models the authorization decision that precedes the CPI:
 //! *whose* PDA is the program about to sign for, and is that justified?
 
-use crate::patterns::pda_bump::{canonical_vault_pda, VAULT_SEED};
+use crate::patterns::pda_bump::{canonical_vault_pda, require_canonical_bump, VAULT_SEED};
 use crate::{AccountView, Result, SecurityError};
 use solana_pubkey::Pubkey;
 
@@ -94,9 +94,9 @@ pub fn authorize_vault_cpi_secure(
         return Err(SecurityError::MissingSigner);
     }
     let (canonical, canonical_bump) = canonical_vault_pda(program_id, &authority.key);
-    if stored_bump != canonical_bump {
-        return Err(SecurityError::NonCanonicalBump);
-    }
+    // A valid-but-non-canonical stored bump is NonCanonicalBump; an
+    // on-curve bump derives no PDA at all and is InvalidPda.
+    require_canonical_bump(program_id, &authority.key, stored_bump, canonical_bump)?;
     if vault_account != &canonical {
         return Err(SecurityError::InvalidPda);
     }
@@ -177,16 +177,60 @@ mod tests {
         let (victim_vault, victim_bump) = canonical_vault_pda(&program_id, &victim);
         let victim_signed =
             AccountView::new(victim, Pubkey::new_from_array([9u8; 32])).signer();
-        let wrong_bump = victim_bump.wrapping_sub(1);
+        // A genuine non-canonical twin bump: valid (off-curve), so it
+        // derives a real but different PDA. (Merely subtracting 1 from
+        // the canonical bump would land on-curve for these seeds, which
+        // is InvalidPda, not NonCanonicalBump — see the next test.)
+        let twin_bump = (0..victim_bump)
+            .rev()
+            .find(|&bump| {
+                Pubkey::create_program_address(
+                    &[VAULT_SEED, victim.as_ref(), &[bump]],
+                    &program_id,
+                )
+                .is_ok()
+            })
+            .expect("a non-canonical twin bump exists for these seeds");
+        assert_ne!(twin_bump, victim_bump);
 
         assert_eq!(
             authorize_vault_cpi_secure(
                 &program_id,
                 &victim_signed,
-                wrong_bump,
+                twin_bump,
                 &victim_vault
             ),
             Err(SecurityError::NonCanonicalBump)
+        );
+    }
+
+    #[test]
+    fn secure_rejects_on_curve_stored_bump_as_invalid_pda() {
+        let (program_id, victim, _attacker) = setup();
+        let (victim_vault, victim_bump) = canonical_vault_pda(&program_id, &victim);
+        let victim_signed =
+            AccountView::new(victim, Pubkey::new_from_array([9u8; 32])).signer();
+        // An on-curve bump derives no PDA at all: InvalidPda, not
+        // NonCanonicalBump (that variant means valid but not canonical).
+        let on_curve_bump = (0..=u8::MAX)
+            .find(|&bump| {
+                bump != victim_bump
+                    && Pubkey::create_program_address(
+                        &[VAULT_SEED, victim.as_ref(), &[bump]],
+                        &program_id,
+                    )
+                    .is_err()
+            })
+            .expect("an on-curve bump exists for these seeds");
+
+        assert_eq!(
+            authorize_vault_cpi_secure(
+                &program_id,
+                &victim_signed,
+                on_curve_bump,
+                &victim_vault
+            ),
+            Err(SecurityError::InvalidPda)
         );
     }
 

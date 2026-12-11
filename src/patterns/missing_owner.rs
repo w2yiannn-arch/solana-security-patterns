@@ -12,7 +12,12 @@
 //! **Anchor fix:** type state as `Account<'info, Config>`. Anchor checks
 //! both the owner (must be your program) and the 8-byte discriminator
 //! (must be `Config`'s) before your handler runs. The secure function
-//! below performs those same two checks by hand, in the same order.
+//! below performs those two checks by hand, in that order — and adds a
+//! third check Anchor does not make: the data must be *exactly*
+//! `CONFIG_LEN` bytes. Anchor deserializes the layout from the front of
+//! the account and tolerates extra allocated space after it; this model
+//! rejects trailing bytes instead. That is stricter than Anchor, and it
+//! is a deliberate choice of this model, not an Anchor behavior.
 //! Note the `has_one = admin` as well: `Signer<'info>` alone only proves
 //! *someone* signed — without binding the signer to `config.admin`, any
 //! signer could update the fee (that is pattern 1 again).
@@ -89,8 +94,13 @@ pub fn load_config_vulnerable(account: &AccountView) -> Result<Config> {
     Config::deserialize(&account.data)
 }
 
-/// SECURE (for this pattern): owner first, then discriminator, then
-/// deserialize — the same two checks `Account<'info, Config>` performs.
+/// SECURE (for this pattern): owner first, then discriminator, then an
+/// exact-length check, then deserialize. The owner and discriminator
+/// checks are the two `Account<'info, Config>` performs; the
+/// exact-length check is this model's addition and is stricter than
+/// Anchor, which tolerates extra allocated space after the layout. Data
+/// too short to even hold a discriminator (< 8 bytes) is reported as
+/// [`SecurityError::InvalidDataLength`].
 ///
 /// Caveat: this does **not** bind the account's identity. Any
 /// program-owned `Config` account passes, including a different instance
@@ -101,11 +111,15 @@ pub fn load_config_secure(account: &AccountView, program_id: &Pubkey) -> Result<
     if &account.owner != program_id {
         return Err(SecurityError::InvalidOwner);
     }
-    if account.data.len() != CONFIG_LEN {
+    if account.data.len() < 8 {
+        // Too short to hold a discriminator at all.
         return Err(SecurityError::InvalidDataLength);
     }
     if account.data[..8] != CONFIG_DISCRIMINATOR {
         return Err(SecurityError::InvalidDiscriminator);
+    }
+    if account.data.len() != CONFIG_LEN {
+        return Err(SecurityError::InvalidDataLength);
     }
     Config::deserialize(&account.data)
 }
@@ -189,6 +203,57 @@ mod tests {
         assert_eq!(
             load_config_secure(&wrong_type, &program_id),
             Err(SecurityError::InvalidDiscriminator)
+        );
+    }
+
+    #[test]
+    fn secure_checks_discriminator_before_exact_length() {
+        let (program_id, real_admin, _attacker) = setup();
+        // Wrong discriminator AND wrong length: the discriminator error
+        // must win, proving the order owner -> discriminator -> length.
+        let mut data = Config {
+            admin: real_admin,
+            fee_bps: 25,
+        }
+        .serialize();
+        data[..8].copy_from_slice(b"VAULT\0\0\0");
+        data.truncate(20);
+        let wrong_type_and_length =
+            AccountView::new(Pubkey::new_from_array([5u8; 32]), program_id).with_data(data);
+
+        assert_eq!(
+            load_config_secure(&wrong_type_and_length, &program_id),
+            Err(SecurityError::InvalidDiscriminator)
+        );
+    }
+
+    #[test]
+    fn secure_exact_length_rejects_trailing_bytes_and_short_data() {
+        let (program_id, real_admin, _attacker) = setup();
+
+        // Correct owner and discriminator, but one trailing byte: this
+        // model's exact-length check rejects it (Anchor would tolerate
+        // the extra allocated space).
+        let mut data = Config {
+            admin: real_admin,
+            fee_bps: 25,
+        }
+        .serialize();
+        data.push(0);
+        let trailing =
+            AccountView::new(Pubkey::new_from_array([5u8; 32]), program_id).with_data(data);
+        assert_eq!(
+            load_config_secure(&trailing, &program_id),
+            Err(SecurityError::InvalidDataLength)
+        );
+
+        // Too short to hold a discriminator: a length error, not a
+        // discriminator mismatch (and not a panic).
+        let short = AccountView::new(Pubkey::new_from_array([5u8; 32]), program_id)
+            .with_data(vec![0u8; 4]);
+        assert_eq!(
+            load_config_secure(&short, &program_id),
+            Err(SecurityError::InvalidDataLength)
         );
     }
 

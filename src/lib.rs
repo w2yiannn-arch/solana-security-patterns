@@ -14,7 +14,7 @@
 //! ## Design: why this is a host-testable crate, not a deployed program
 //!
 //! The account-validation logic that decides whether an instruction is safe
-//! is plain Rust over account metadata. Modelling that metadata directly
+//! is plain Rust over account metadata. Modeling that metadata directly
 //! (see [`AccountView`]) keeps every check runnable with `cargo test` on
 //! any machine — no validator, no BPF toolchain, no network — while the
 //! PDA patterns still use real derivation from `solana-pubkey`
@@ -130,6 +130,11 @@ pub enum SecurityError {
     InvalidDiscriminator,
     /// Account data has the wrong length for the expected layout.
     InvalidDataLength,
+    /// Account data has the expected length but its contents are not a
+    /// valid state (e.g. an initialized flag that is neither 0 nor 1, or
+    /// a cleared flag over non-zero fields). Distinct from
+    /// [`SecurityError::NotInitialized`], which means fresh/zeroed.
+    MalformedData,
     /// The supplied account is not the PDA derived from the expected seeds.
     InvalidPda,
     /// The supplied bump is valid (off-curve) but is not the canonical bump
@@ -161,6 +166,7 @@ impl fmt::Display for SecurityError {
             SecurityError::InvalidOwner => "account is not owned by the expected program",
             SecurityError::InvalidDiscriminator => "account discriminator mismatch",
             SecurityError::InvalidDataLength => "account data length mismatch",
+            SecurityError::MalformedData => "account data is malformed",
             SecurityError::InvalidPda => "account is not the expected PDA",
             SecurityError::NonCanonicalBump => "bump seed is not the canonical bump",
             SecurityError::AlreadyInitialized => "account is already initialized",
@@ -191,6 +197,7 @@ mod tests {
             SecurityError::InvalidOwner,
             SecurityError::InvalidDiscriminator,
             SecurityError::InvalidDataLength,
+            SecurityError::MalformedData,
             SecurityError::InvalidPda,
             SecurityError::NonCanonicalBump,
             SecurityError::AlreadyInitialized,

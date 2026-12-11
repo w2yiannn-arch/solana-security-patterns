@@ -27,7 +27,7 @@
 //! not do this for you — it is plain Rust discipline in the handler.
 //!
 //! The vulnerable functions use explicit `wrapping_*` so the wrap is
-//! deterministic in every build profile; that is the behaviour unchecked
+//! deterministic in every build profile; that is the behavior unchecked
 //! `+`/`-`/`*` exhibits in a build *without* overflow checks.
 
 use crate::{Result, SecurityError};

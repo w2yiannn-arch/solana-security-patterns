@@ -84,10 +84,12 @@ pub fn read_state(account: &AccountView) -> Option<VaultState> {
 /// Credit the vault (test setup / deposit path; not the pattern itself).
 ///
 /// Crediting an account that was never initialized is
-/// [`SecurityError::NotInitialized`] — the data is not the wrong length
-/// for the layout, there is simply no state yet. A wrong length with
-/// non-zero bytes is genuinely malformed data
-/// ([`SecurityError::InvalidDataLength`]).
+/// [`SecurityError::NotInitialized`] — but only empty or all-zero data
+/// means that: there is simply no state yet. Non-zero bytes that do not
+/// parse as state are corrupt, not fresh: a wrong length is
+/// [`SecurityError::InvalidDataLength`], and the right length with an
+/// initialized flag other than 1 (e.g. 2, or 0 over non-zero fields) is
+/// [`SecurityError::MalformedData`].
 pub fn credit(account: &mut AccountView, amount: u64) -> Result<()> {
     let state = match read_state(account) {
         Some(state) => state,
@@ -96,8 +98,9 @@ pub fn credit(account: &mut AccountView, amount: u64) -> Result<()> {
             return Err(SecurityError::NotInitialized);
         }
         None if account.data.len() == VAULT_STATE_LEN => {
-            // Right size but the initialized flag is not set.
-            return Err(SecurityError::NotInitialized);
+            // Right size, non-zero bytes, but the initialized flag is
+            // not 1: corrupt state, not a fresh account.
+            return Err(SecurityError::MalformedData);
         }
         None => return Err(SecurityError::InvalidDataLength),
     };
@@ -130,7 +133,7 @@ pub fn initialize_vulnerable(account: &mut AccountView, authority: &Pubkey) -> R
 pub fn initialize_secure(account: &mut AccountView, authority: &Pubkey) -> Result<()> {
     // Any non-zero byte means state we must not overwrite — whether it
     // is a vault this program initialized (flag byte 1) or bytes we do
-    // not recognise. Only an empty or fully zeroed account is fresh.
+    // not recognize. Only an empty or fully zeroed account is fresh.
     if account.data.iter().any(|&byte| byte != 0) {
         return Err(SecurityError::AlreadyInitialized);
     }
@@ -224,6 +227,32 @@ mod tests {
         assert_eq!(
             credit(&mut malformed, 100),
             Err(SecurityError::InvalidDataLength)
+        );
+    }
+
+    #[test]
+    fn credit_with_corrupt_flag_is_malformed_not_not_initialized() {
+        let (program_id, owner, _attacker) = setup();
+
+        // Right length, but the initialized flag is 2: corrupt state.
+        // NotInitialized is reserved for fresh/zeroed accounts.
+        let mut flag_two = fresh_account(program_id);
+        initialize_secure(&mut flag_two, &owner).expect("first init");
+        flag_two.data[0] = 2;
+        assert_eq!(
+            credit(&mut flag_two, 100),
+            Err(SecurityError::MalformedData)
+        );
+
+        // Flag cleared to 0 over otherwise non-zero state: also corrupt,
+        // not fresh — a fresh account would be all zeros.
+        let mut flag_zero = fresh_account(program_id);
+        initialize_secure(&mut flag_zero, &owner).expect("first init");
+        credit(&mut flag_zero, 500).expect("fund the vault");
+        flag_zero.data[0] = 0;
+        assert_eq!(
+            credit(&mut flag_zero, 100),
+            Err(SecurityError::MalformedData)
         );
     }
 

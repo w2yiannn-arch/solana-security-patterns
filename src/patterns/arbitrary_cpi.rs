@@ -4,10 +4,19 @@
 //! "token program" account comes from the caller and is never checked
 //! against the real SPL Token program ID, the attacker passes *their own*
 //! program instead. Their program receives your accounts — including any
-//! PDA signer privilege you attached — and can do anything with them
-//! except what the real token program would have enforced: skip balance
-//! checks, fake a successful transfer while your accounting credits the
-//! attacker, or re-enter your program with your own PDA as signer.
+//! PDA signer privilege you attached — and none of what the real token
+//! program would have enforced happens: it can skip the transfer entirely
+//! while reporting success, so your accounting credits the attacker for a
+//! deposit that never arrived (fake success), and it can spend the signer
+//! privilege you attached in further CPIs of its own — for example,
+//! invoking the real token program with your PDA as the transfer
+//! authority over token accounts that PDA controls. The runtime still
+//! bounds the damage: a program may only mutate the data of, or debit
+//! lamports from, accounts it owns, so the attacker program cannot
+//! directly rewrite your program's accounts. (Nor can it re-enter your
+//! program: Solana forbids indirect reentrancy — A calls B calls A is
+//! rejected with `ReentrancyNotAllowed`; only direct self-recursion,
+//! A calls A, is permitted.)
 //!
 //! **Why it happens:** the instruction builder serializes correctly and
 //! the CPI "works" in testing with the genuine program, so the missing
@@ -69,7 +78,7 @@ pub fn prepare_token_cpi_secure(supplied_program: &AccountView) -> Result<CpiTar
 /// Generic form for any expected program (system program, a specific
 /// AMM, ...): same check, caller-chosen expectation. The expectation
 /// must come from a constant/config in your program — if the *expected*
-/// ID also comes from the caller, the check is theatre.
+/// ID also comes from the caller, the check is theater.
 pub fn prepare_cpi_secure(
     supplied_program: &AccountView,
     expected_program_id: &Pubkey,
